@@ -6,7 +6,8 @@ automatically applies Tesseract OCR to pages with little or no selectable text.
 It splits extracted text into overlapping chunks, embeds the chunks with
 Sentence Transformers, retrieves relevant passages using FAISS, and asks Google
 Gemini to answer from those passages. Answers include inline source markers and
-expandable page references.
+expandable page references. The interface uses a dark, responsive document
+workspace with a persistent upload/settings sidebar and a focused chat area.
 
 ## Requirements
 
@@ -72,6 +73,8 @@ OCR results are best-effort and may be inaccurate, especially for handwriting.
 ## Project files
 
 - `app.py` — Streamlit interface, language settings, and session chat history
+- `ui_styles.py` — Scoped styling for the document workspace and chat cards
+- `.streamlit/config.toml` — Dark theme colors, typography, and spacing
 - `rag_assistant.py` — PDF extraction, chunking, vector search, multilingual
   Gemini requests, translation, summaries, and audio helpers
 - `requirements.txt` — Python dependencies, including PyMuPDF, pytesseract, and Pillow

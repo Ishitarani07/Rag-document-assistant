@@ -22,6 +22,7 @@ from rag_assistant import (
     translate_document,
     translate_query_for_retrieval,
 )
+from ui_styles import apply_app_styles
 
 
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
@@ -300,7 +301,7 @@ def get_api_key(label: str, help_text: str) -> str:
     configured_key = os.getenv("GEMINI_API_KEY", "")
     if "gemini_api_key" not in st.session_state:
         st.session_state["gemini_api_key"] = configured_key
-    return st.sidebar.text_input(
+    return st.text_input(
         label,
         type="password",
         help=help_text,
@@ -440,11 +441,64 @@ def render_assistant_message(
         st.audio(message["audio"], format="audio/wav", alt="Spoken answer")
 
 
+def render_empty_state(upload_hint: str) -> None:
+    with st.container(key="empty-state"):
+        st.subheader(
+            "Your document workspace is ready",
+            icon=":material/auto_awesome:",
+        )
+        st.markdown(upload_hint)
+        st.caption(
+            "Text PDFs, scanned pages, and mixed documents are supported. "
+            "Your indexed content stays in this session."
+        )
+
+
+def render_document_overview() -> None:
+    page_count = len(st.session_state.pages)
+    chunk_count = len(st.session_state.chunks)
+    ocr_page_count = len(st.session_state.ocr_page_numbers)
+
+    with st.container(key="document-overview"):
+        st.caption(
+            f":material/description: {st.session_state.document_name} "
+            f"· {st.session_state.document_language} document"
+        )
+        page_column, chunk_column, ocr_column = st.columns(3)
+        page_column.metric("Pages indexed", page_count)
+        chunk_column.metric("Searchable chunks", chunk_count)
+        ocr_column.metric("Pages processed with OCR", ocr_page_count)
+
+        with st.container(horizontal=True):
+            st.badge("Index ready", icon=":material/check_circle:", color="green")
+            if ocr_page_count:
+                st.badge(
+                    f"OCR · {ocr_page_count} pages",
+                    icon=":material/document_scanner:",
+                    color="violet",
+                )
+            else:
+                st.badge(
+                    "OCR not needed",
+                    icon=":material/text_snippet:",
+                    color="blue",
+                )
+
+
 def main() -> None:
-    st.set_page_config(page_title="Document Assistant", page_icon="📄", layout="centered")
+    st.set_page_config(
+        page_title="Document Intelligence Assistant",
+        page_icon=":material/auto_awesome:",
+        layout="wide",
+    )
     initialize_session()
+    apply_app_styles()
 
     with st.sidebar:
+        with st.container(key="app-brand"):
+            st.markdown(":material/auto_awesome: **Document Assistant**")
+            st.caption("A focused workspace for your documents")
+
         display_language = st.selectbox(
             "Language preference / पसंदीदा भाषा / ਪਸੰਦੀਦਾ ਭਾਸ਼ਾ / Bhasha chunein",
             list(LANGUAGE_OPTIONS),
@@ -453,44 +507,58 @@ def main() -> None:
         preferred_language = LANGUAGE_OPTIONS[display_language]
         ui_language = preferred_language if preferred_language in UI_TEXT else "English"
         labels = UI_TEXT[ui_language]
-        st.header(labels["document"])
-        uploaded_file = st.file_uploader(
-            labels["upload"],
-            type=["pdf"],
-            key="document_upload",
-        )
+        st.caption("DOCUMENT WORKSPACE")
+        with st.container(key="upload-card"):
+            uploaded_file = st.file_uploader(
+                labels["upload"],
+                type=["pdf"],
+                key="document_upload",
+            )
+            if uploaded_file is not None:
+                st.markdown(f":material/picture_as_pdf: **{uploaded_file.name}**")
+                st.caption(f"{uploaded_file.size / 1024:.0f} KB · PDF selected")
+
+        st.caption("GEMINI")
         api_key = get_api_key(labels["api_key"], labels["api_help"])
-        st.divider()
-        st.subheader(labels["settings"])
+
+        st.subheader(labels["settings"], icon=":material/tune:")
         st.toggle(labels["simple"], key="simple_language")
         translate_enabled = st.toggle(labels["translate_toggle"], key="translate_enabled")
+
+        st.subheader("Voice", icon=":material/graphic_eq:")
         audio_file = st.audio_input(labels["voice"], key="voice_input")
         transcribe_clicked = st.button(
             labels["transcribe"],
             disabled=audio_file is None,
             key="transcribe_audio",
+            icon=":material/mic:",
+            width="stretch",
         )
-        if st.button(labels["clear"], use_container_width=True):
+        if st.button(
+            labels["clear"],
+            icon=":material/delete_sweep:",
+            width="stretch",
+        ):
             st.session_state.messages = []
             st.rerun()
 
-    st.title(f"📄 {labels['title']}")
-    st.caption(labels["caption"])
+    with st.container(key="app-hero"):
+        st.caption("AI DOCUMENT WORKSPACE")
+        st.title(
+            "Document Intelligence Assistant",
+            icon=":material/auto_awesome:",
+        )
+        st.markdown("Understand, analyze and interact with your documents using AI.")
 
     if uploaded_file is None:
-        st.info(labels["upload_hint"])
+        render_empty_state(labels["upload_hint"])
         return
 
     index_upload(uploaded_file, labels)
     if st.session_state.index is None:
         return
 
-    if st.session_state.ocr_page_numbers:
-        st.info(
-            labels["ocr_complete"].format(
-                count=len(st.session_state.ocr_page_numbers)
-            )
-        )
+    render_document_overview()
     if st.session_state.low_quality_page_numbers:
         st.warning(
             labels["ocr_quality"].format(
@@ -501,82 +569,87 @@ def main() -> None:
             )
         )
 
-    st.caption(f"{labels['current']}: **{st.session_state.document_name}**")
-
     if translate_enabled:
-        st.subheader(labels["translate_heading"])
-        scope_labels = [labels["whole_document"], labels["selected_pages"]]
-        selected_scope = st.selectbox(labels["translation_scope"], scope_labels)
-        page_numbers = list(range(1, len(st.session_state.pages) + 1))
-        if selected_scope == labels["selected_pages"]:
-            selected_pages = st.multiselect(
-                labels["choose_pages"],
-                page_numbers,
-                default=page_numbers[:1],
-            )
-        else:
-            selected_pages = page_numbers
+        with st.container(key="translation-panel", border=True):
+            st.subheader(labels["translate_heading"], icon=":material/translate:")
+            scope_labels = [labels["whole_document"], labels["selected_pages"]]
+            selected_scope = st.selectbox(labels["translation_scope"], scope_labels)
+            page_numbers = list(range(1, len(st.session_state.pages) + 1))
+            if selected_scope == labels["selected_pages"]:
+                selected_pages = st.multiselect(
+                    labels["choose_pages"],
+                    page_numbers,
+                    default=page_numbers[:1],
+                )
+            else:
+                selected_pages = page_numbers
 
-        if st.button(
-            labels["translate"],
-            disabled=not selected_pages or not api_key,
-            key="translate_document",
-        ):
-            try:
-                with st.spinner(labels["searching"]):
-                    st.session_state.translation = translate_document(
-                        st.session_state.pages,
-                        api_key,
+            if st.button(
+                labels["translate"],
+                disabled=not selected_pages or not api_key,
+                key="translate_document",
+                icon=":material/translate:",
+            ):
+                try:
+                    with st.spinner(labels["searching"]):
+                        st.session_state.translation = translate_document(
+                            st.session_state.pages,
+                            api_key,
+                            preferred_language
+                            if preferred_language in SUPPORTED_LANGUAGES
+                            else "English",
+                            selected_pages=selected_pages,
+                            model=GEMINI_MODEL,
+                        )
+                    st.session_state.translation_language = (
                         preferred_language
                         if preferred_language in SUPPORTED_LANGUAGES
-                        else "English",
-                        selected_pages=selected_pages,
-                        model=GEMINI_MODEL,
+                        else "English"
                     )
-                st.session_state.translation_language = (
+                    st.session_state.translation_pages = list(selected_pages)
+                except (ValueError, RuntimeError) as error:
+                    st.error(f"{labels['translation_error']}: {error}")
+
+            translation_matches = (
+                st.session_state.translation
+                and st.session_state.translation_language
+                == (
                     preferred_language
                     if preferred_language in SUPPORTED_LANGUAGES
                     else "English"
                 )
-                st.session_state.translation_pages = list(selected_pages)
-            except (ValueError, RuntimeError) as error:
-                st.error(f"{labels['translation_error']}: {error}")
-
-        translation_matches = (
-            st.session_state.translation
-            and st.session_state.translation_language
-            == (
-                preferred_language
-                if preferred_language in SUPPORTED_LANGUAGES
-                else "English"
+                and st.session_state.translation_pages == list(selected_pages)
             )
-            and st.session_state.translation_pages == list(selected_pages)
-        )
-        document_view = st.segmented_control(
-            labels["view"],
-            [labels["original"], labels["translated"]],
-            default=labels["original"],
-        )
-        if document_view == labels["translated"]:
-            if translation_matches:
-                st.markdown(st.session_state.translation)
-                st.caption(labels["translated_notice"])
-            else:
-                st.info(
-                    labels["translation_stale"]
-                    if st.session_state.translation
-                    else labels["no_translation"]
-                )
-        elif selected_pages:
-            for page_number in selected_pages:
-                page_text = st.session_state.pages[page_number - 1]
-                if page_text.strip():
-                    st.markdown(f"**{st.session_state.document_name}, page {page_number}**")
-                    st.text(page_text)
-        elif selected_scope == labels["selected_pages"]:
-            st.info(labels["empty_pages"])
+            document_view = st.segmented_control(
+                labels["view"],
+                [labels["original"], labels["translated"]],
+                default=labels["original"],
+            )
+            if document_view == labels["translated"]:
+                if translation_matches:
+                    st.markdown(st.session_state.translation)
+                    st.caption(labels["translated_notice"])
+                else:
+                    st.info(
+                        labels["translation_stale"]
+                        if st.session_state.translation
+                        else labels["no_translation"]
+                    )
+            elif selected_pages:
+                for page_number in selected_pages:
+                    page_text = st.session_state.pages[page_number - 1]
+                    if page_text.strip():
+                        st.markdown(
+                            f"**{st.session_state.document_name}, page {page_number}**"
+                        )
+                        st.text(page_text)
+            elif selected_scope == labels["selected_pages"]:
+                st.info(labels["empty_pages"])
 
-    with st.expander(labels["summary_heading"]):
+    with st.expander(
+        labels["summary_heading"],
+        icon=":material/summarize:",
+    ):
         summary_labels = SUMMARY_LABELS[ui_language]
         selected_summary_label = st.selectbox(
             labels["summary_type"],
@@ -625,22 +698,39 @@ def main() -> None:
         elif st.session_state.summary:
             st.info(labels["summary_stale"])
 
-    for message_index, message in enumerate(st.session_state.messages):
-        with st.chat_message(message["role"]):
-            if message["role"] == "assistant":
-                render_assistant_message(
-                    message,
-                    message_index,
-                    api_key,
-                    preferred_language
-                    if preferred_language in SUPPORTED_LANGUAGES
-                    else "English",
-                    labels,
-                )
-            else:
-                st.markdown(message["content"])
+    st.subheader("Conversation", icon=":material/chat:")
+    if not st.session_state.messages:
+        with st.container(key="chat-empty-state"):
+            st.caption(
+                ":material/forum: Ask a question about this document to begin. "
+                "Answers use retrieved passages and include page references."
+            )
 
-    prompt = st.chat_input(labels["question"])
+    for message_index, message in enumerate(st.session_state.messages):
+        role = message["role"]
+        with st.container(key=f"message-{role}-{message_index}"):
+            with st.chat_message(
+                role,
+                avatar=(
+                    ":material/auto_awesome:"
+                    if role == "assistant"
+                    else ":material/person:"
+                ),
+            ):
+                if role == "assistant":
+                    render_assistant_message(
+                        message,
+                        message_index,
+                        api_key,
+                        preferred_language
+                        if preferred_language in SUPPORTED_LANGUAGES
+                        else "English",
+                        labels,
+                    )
+                else:
+                    st.markdown(message["content"])
+
+    prompt = st.chat_input(labels["question"], key="chat_prompt")
     if transcribe_clicked and audio_file is not None:
         if not api_key:
             st.warning(labels["api_warning"])
