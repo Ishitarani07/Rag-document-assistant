@@ -5,6 +5,7 @@ import unittest
 import wave
 from io import BytesIO
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock, patch
 
 from rag_assistant import (
@@ -12,6 +13,8 @@ from rag_assistant import (
     create_chunks,
     detect_document_language,
     detect_language,
+    extract_pdf_pages,
+    extract_pdf_pages_with_ocr,
     generate_answer,
     generate_speech,
     split_text,
@@ -20,6 +23,87 @@ from rag_assistant import (
     translate_document,
     translate_query_for_retrieval,
 )
+
+
+def make_pypdf_modules(page_texts: list[str]) -> dict[str, types.ModuleType]:
+    pypdf_module = types.ModuleType("pypdf")
+    errors_module = types.ModuleType("pypdf.errors")
+
+    class FakePdfReader:
+        def __init__(self, _pdf_stream: BytesIO) -> None:
+            self.is_encrypted = False
+            self.pages = [
+                SimpleNamespace(extract_text=lambda text=text: text)
+                for text in page_texts
+            ]
+
+    pypdf_module.PdfReader = FakePdfReader
+    errors_module.PdfReadError = type("PdfReadError", (Exception,), {})
+    return {"pypdf": pypdf_module, "pypdf.errors": errors_module}
+
+
+def make_ocr_modules(
+    page_colors: list[tuple[int, int, int]],
+    languages: tuple[str, ...] = ("eng", "hin", "pan"),
+    confidence: str = "90",
+    ocr_error: Exception | None = None,
+) -> tuple[dict[str, types.ModuleType], Mock]:
+    from PIL import Image
+
+    pymupdf_module = types.ModuleType("pymupdf")
+    pytesseract_module = types.ModuleType("pytesseract")
+    image_bytes: list[bytes] = []
+    for color in page_colors:
+        image_buffer = BytesIO()
+        Image.new("RGB", (20, 20), color).save(image_buffer, format="PNG")
+        image_bytes.append(image_buffer.getvalue())
+
+    class FakePixmap:
+        def __init__(self, data: bytes) -> None:
+            self.data = data
+
+        def tobytes(self, _format: str) -> bytes:
+            return self.data
+
+    class FakePage:
+        def __init__(self, data: bytes) -> None:
+            self.pixmap = FakePixmap(data)
+
+        def get_pixmap(self, **_kwargs: Any) -> FakePixmap:
+            return self.pixmap
+
+    class FakeDocument(list):
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    document = FakeDocument(FakePage(data) for data in image_bytes)
+    pymupdf_module.open = Mock(return_value=document)
+    pymupdf_module.Matrix = Mock(side_effect=lambda *args: args)
+
+    pytesseract_module.TesseractError = type("TesseractError", (Exception,), {})
+    pytesseract_module.TesseractNotFoundError = type(
+        "TesseractNotFoundError", (Exception,), {}
+    )
+    pytesseract_module.Output = SimpleNamespace(DICT="dict")
+    pytesseract_module.get_tesseract_version = Mock(return_value="5.5")
+    pytesseract_module.get_languages = Mock(return_value=list(languages))
+    result = {
+        "text": ["recognized", "scanned", "text"],
+        "conf": [confidence, confidence, confidence],
+        "block_num": [1, 1, 1],
+        "par_num": [1, 1, 1],
+        "line_num": [1, 1, 2],
+    }
+    pytesseract_module.image_to_data = Mock(
+        side_effect=ocr_error if ocr_error else None,
+        return_value=result,
+    )
+    return (
+        {"pymupdf": pymupdf_module, "pytesseract": pytesseract_module},
+        pytesseract_module.image_to_data,
+    )
 
 
 class SplitTextTests(unittest.TestCase):
@@ -47,6 +131,67 @@ class SplitTextTests(unittest.TestCase):
             [(chunk.text, chunk.source, chunk.page_number) for chunk in chunks],
             [("first page", "notes.pdf", 1), ("third page", "notes.pdf", 3)],
         )
+
+
+class PDFOCRTests(unittest.TestCase):
+    def test_text_pdf_skips_ocr(self) -> None:
+        modules = make_pypdf_modules(["A sufficiently long selectable PDF page."])
+        with patch.dict(sys.modules, modules):
+            pages = extract_pdf_pages(b"pdf")
+
+        self.assertEqual(pages, ["A sufficiently long selectable PDF page."])
+
+    def test_mixed_pdf_ocr_preserves_original_page_numbers_and_quality(self) -> None:
+        page_texts = [
+            "This selectable page already has enough text to avoid OCR.",
+            "Scanned title",
+            "",
+        ]
+        ocr_modules, image_to_data = make_ocr_modules(
+            [(0, 0, 0), (0, 0, 0), (255, 255, 255)],
+            confidence="25",
+        )
+        modules = {**make_pypdf_modules(page_texts), **ocr_modules}
+        progress: list[tuple[int, int, int]] = []
+
+        with patch.dict(sys.modules, modules):
+            result = extract_pdf_pages_with_ocr(
+                b"pdf",
+                progress_callback=lambda current, total, page: progress.append(
+                    (current, total, page)
+                ),
+            )
+
+        self.assertEqual(result.ocr_page_numbers, (2,))
+        self.assertEqual(result.low_quality_page_numbers, (2,))
+        self.assertIn("recognized scanned\ntext", result.pages[1])
+        self.assertEqual(progress, [(1, 2, 2), (2, 2, 3)])
+        self.assertEqual(image_to_data.call_count, 1)
+        self.assertEqual(image_to_data.call_args.kwargs["lang"], "eng+hin+pan")
+        chunks = create_chunks(result.pages, "mixed.pdf")
+        self.assertTrue(any(chunk.page_number == 2 for chunk in chunks))
+
+    def test_missing_ocr_language_data_is_reported_clearly(self) -> None:
+        ocr_modules, _ = make_ocr_modules(
+            [(0, 0, 0)],
+            languages=("eng", "pan"),
+        )
+        modules = {**make_pypdf_modules([""]), **ocr_modules}
+
+        with patch.dict(sys.modules, modules):
+            with self.assertRaisesRegex(RuntimeError, "Hindi \\(hin\\)"):
+                extract_pdf_pages_with_ocr(b"pdf")
+
+    def test_ocr_timeout_reports_the_original_pdf_page(self) -> None:
+        ocr_modules, _ = make_ocr_modules(
+            [(0, 0, 0)],
+            ocr_error=RuntimeError("timed out"),
+        )
+        modules = {**make_pypdf_modules([""]), **ocr_modules}
+
+        with patch.dict(sys.modules, modules):
+            with self.assertRaisesRegex(RuntimeError, "OCR failed on PDF page 1"):
+                extract_pdf_pages_with_ocr(b"pdf")
 
 
 class MultilingualTests(unittest.TestCase):

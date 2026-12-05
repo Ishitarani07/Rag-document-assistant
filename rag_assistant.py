@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from io import BytesIO
 import re
 import wave
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 
 SUPPORTED_LANGUAGES = ("English", "Hindi", "Punjabi", "Hinglish")
@@ -15,6 +15,19 @@ class DocumentChunk:
     text: str
     source: str
     page_number: int
+
+
+@dataclass(frozen=True)
+class PDFExtractionResult:
+    pages: list[str]
+    ocr_page_numbers: tuple[int, ...]
+    low_quality_page_numbers: tuple[int, ...]
+
+
+OCR_LANGUAGES = ("eng", "hin", "pan")
+MIN_EXTRACTED_TEXT_CHARS = 30
+OCR_TIMEOUT_SECONDS = 30
+LOW_OCR_CONFIDENCE = 40.0
 
 
 def detect_language(text: str) -> str:
@@ -168,7 +181,53 @@ def translate_query_for_retrieval(
     )
 
 
-def extract_pdf_pages(pdf_bytes: bytes) -> list[str]:
+def _ocr_page_text(ocr_data: dict[str, Any]) -> tuple[str, float | None]:
+    words = ocr_data.get("text", [])
+    confidences = ocr_data.get("conf", [])
+    block_numbers = ocr_data.get("block_num", [])
+    paragraph_numbers = ocr_data.get("par_num", [])
+    line_numbers = ocr_data.get("line_num", [])
+    lines: dict[tuple[int, int, int], list[str]] = {}
+    recognized_confidences: list[float] = []
+
+    for index, raw_word in enumerate(words):
+        word = str(raw_word).strip()
+        if not word:
+            continue
+        line_key = (
+            int(block_numbers[index]) if index < len(block_numbers) else 0,
+            int(paragraph_numbers[index]) if index < len(paragraph_numbers) else 0,
+            int(line_numbers[index]) if index < len(line_numbers) else index,
+        )
+        lines.setdefault(line_key, []).append(word)
+        if index < len(confidences):
+            try:
+                confidence = float(confidences[index])
+            except (TypeError, ValueError):
+                continue
+            if confidence >= 0:
+                recognized_confidences.append(confidence)
+
+    text = "\n".join(" ".join(line_words) for line_words in lines.values())
+    average_confidence = (
+        sum(recognized_confidences) / len(recognized_confidences)
+        if recognized_confidences
+        else None
+    )
+    return text, average_confidence
+
+
+def _is_blank_page(image: Any, image_stat: Any) -> bool:
+    grayscale = image.convert("L")
+    statistics = image_stat.Stat(grayscale)
+    grayscale.close()
+    return statistics.mean[0] >= 250 and statistics.stddev[0] <= 3
+
+
+def extract_pdf_pages_with_ocr(
+    pdf_bytes: bytes,
+    progress_callback: Callable[[int, int, int], None] | None = None,
+) -> PDFExtractionResult:
     from pypdf import PdfReader
     from pypdf.errors import PdfReadError
 
@@ -179,16 +238,141 @@ def extract_pdf_pages(pdf_bytes: bytes) -> list[str]:
         pages = [page.extract_text() or "" for page in reader.pages]
     except ValueError:
         raise
-    except (PdfReadError, OSError) as error:
+    except (PdfReadError, OSError, EOFError) as error:
         raise ValueError(f"Could not read this PDF: {error}") from error
 
     if not pages:
         raise ValueError("This PDF contains no pages.")
+
+    ocr_candidates = [
+        page_index
+        for page_index, page_text in enumerate(pages)
+        if len(re.sub(r"\s+", "", page_text)) < MIN_EXTRACTED_TEXT_CHARS
+    ]
+    if not ocr_candidates:
+        return PDFExtractionResult(pages, (), ())
+
+    try:
+        import pymupdf
+        from PIL import Image, ImageStat
+    except ImportError as error:
+        raise RuntimeError(
+            "PDF rendering dependencies are unavailable. Install the project requirements."
+        ) from error
+
+    try:
+        document = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    except (OSError, RuntimeError, ValueError) as error:
+        raise ValueError(f"Could not render this PDF for OCR: {error}") from error
+
+    if len(document) != len(pages):
+        document.close()
+        raise ValueError("The PDF page count could not be read consistently for OCR.")
+
+    ocr_page_numbers: list[int] = []
+    low_quality_page_numbers: list[int] = []
+    pytesseract_module: Any = None
+    try:
+        for processed_count, page_index in enumerate(ocr_candidates, start=1):
+            pdf_page_number = page_index + 1
+            try:
+                pixmap = document[page_index].get_pixmap(
+                    matrix=pymupdf.Matrix(2, 2),
+                    alpha=False,
+                )
+                with Image.open(BytesIO(pixmap.tobytes("png"))) as rendered_image:
+                    image = rendered_image.convert("RGB")
+            except (OSError, RuntimeError, ValueError) as error:
+                raise ValueError(
+                    f"Could not process PDF page {pdf_page_number} for OCR: {error}"
+                ) from error
+
+            try:
+                is_blank = _is_blank_page(image, ImageStat)
+                if not is_blank:
+                    if pytesseract_module is None:
+                        try:
+                            import pytesseract as pytesseract_module
+                        except ImportError as error:
+                            raise RuntimeError(
+                                "Pytesseract is unavailable. Install the project requirements."
+                            ) from error
+                        try:
+                            pytesseract_module.get_tesseract_version()
+                            installed_languages = set(
+                                pytesseract_module.get_languages(config="")
+                            )
+                        except pytesseract_module.TesseractNotFoundError as error:
+                            raise RuntimeError(
+                                "Tesseract OCR is not installed or is not available on PATH."
+                            ) from error
+                        except pytesseract_module.TesseractError as error:
+                            raise RuntimeError(
+                                f"Could not inspect Tesseract language data: {error}"
+                            ) from error
+
+                        missing_languages = sorted(
+                            set(OCR_LANGUAGES) - installed_languages
+                        )
+                        if missing_languages:
+                            raise RuntimeError(
+                                "OCR language data is unavailable for: "
+                                f"{', '.join(missing_languages)}. Install the English "
+                                "(eng), Hindi (hin), and Punjabi (pan) Tesseract "
+                                "language packages."
+                            )
+
+                    try:
+                        ocr_data = pytesseract_module.image_to_data(
+                            image,
+                            lang="+".join(OCR_LANGUAGES),
+                            output_type=pytesseract_module.Output.DICT,
+                            timeout=OCR_TIMEOUT_SECONDS,
+                        )
+                    except (pytesseract_module.TesseractError, RuntimeError) as error:
+                        raise RuntimeError(
+                            f"OCR failed on PDF page {pdf_page_number}: {error}"
+                        ) from error
+
+                    ocr_text, confidence = _ocr_page_text(ocr_data)
+                    ocr_page_numbers.append(pdf_page_number)
+                    if (
+                        not ocr_text.strip()
+                        or confidence is None
+                        or confidence < LOW_OCR_CONFIDENCE
+                    ):
+                        low_quality_page_numbers.append(pdf_page_number)
+                    if ocr_text.strip():
+                        original_text = pages[page_index].strip()
+                        normalized_ocr = " ".join(ocr_text.split())
+                        normalized_original = " ".join(original_text.split())
+                        if normalized_original and normalized_original not in normalized_ocr:
+                            pages[page_index] = f"{original_text}\n{ocr_text}"
+                        else:
+                            pages[page_index] = ocr_text
+            finally:
+                image.close()
+
+            if progress_callback:
+                progress_callback(processed_count, len(ocr_candidates), pdf_page_number)
+    finally:
+        document.close()
+
     if not any(page.strip() for page in pages):
         raise ValueError(
-            "No selectable text was found in this PDF. Scanned documents need OCR before upload."
+            "No searchable text was found in this PDF. It may contain only blank pages "
+            "or text that OCR could not recognize."
         )
-    return pages
+
+    return PDFExtractionResult(
+        pages,
+        tuple(ocr_page_numbers),
+        tuple(low_quality_page_numbers),
+    )
+
+
+def extract_pdf_pages(pdf_bytes: bytes) -> list[str]:
+    return extract_pdf_pages_with_ocr(pdf_bytes).pages
 
 
 def split_text(text: str, chunk_size: int = 1000, overlap: int = 150) -> list[str]:

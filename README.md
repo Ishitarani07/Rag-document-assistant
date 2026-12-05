@@ -1,10 +1,12 @@
 # RAG-Based Document Assistant
 
 A Streamlit app for multilingual questions and document understanding over
-text-based PDFs. It extracts page-aware text with PyPDF, splits it into
-overlapping chunks, embeds the chunks with Sentence Transformers, retrieves
-relevant passages using FAISS, and asks Google Gemini to answer from those
-passages. Answers include inline source markers and expandable page references.
+text-based, scanned, and mixed PDFs. It extracts page-aware text with PyPDF and
+automatically applies Tesseract OCR to pages with little or no selectable text.
+It splits extracted text into overlapping chunks, embeds the chunks with
+Sentence Transformers, retrieves relevant passages using FAISS, and asks Google
+Gemini to answer from those passages. Answers include inline source markers and
+expandable page references.
 
 ## Requirements
 
@@ -18,8 +20,16 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 $env:GEMINI_API_KEY = "your-gemini-api-key"
+python -m unittest discover -s tests
 streamlit run app.py
 ```
+
+For scanned PDFs on Windows, install Tesseract OCR with the English, Hindi, and
+Punjabi language data and make `tesseract.exe` available on `PATH`. On Streamlit
+Community Cloud, the repository's `packages.txt` installs Tesseract and those
+language datasets; `requirements.txt` installs the Python OCR integration and
+image/PDF rendering packages. After pushing dependency changes, reboot or
+redeploy the app so the system packages are installed.
 
 Alternatively, enter the key in the app's sidebar. The key is used for Gemini
 requests and is not saved by the app. Gemini calls use stateless interactions;
@@ -54,12 +64,15 @@ controls.
 
 The first run downloads the `sentence-transformers/all-MiniLM-L6-v2` embedding
 model. Uploaded PDF text and its in-memory FAISS index are held in the current
-Streamlit session; upload the document again after restarting the app. Scanned
-PDFs without selectable text require OCR before they can be indexed.
+Streamlit session; upload the document again after restarting the app. OCR is
+run only for pages with fewer than 30 non-whitespace selectable characters;
+OCR confidence warnings are shown for pages with low recognition confidence.
+OCR results are best-effort and may be inaccurate, especially for handwriting.
 
 ## Project files
 
 - `app.py` — Streamlit interface, language settings, and session chat history
 - `rag_assistant.py` — PDF extraction, chunking, vector search, multilingual
   Gemini requests, translation, summaries, and audio helpers
-- `requirements.txt` — Python dependencies
+- `requirements.txt` — Python dependencies, including PyMuPDF, pytesseract, and Pillow
+- `packages.txt` — Streamlit Cloud Tesseract and English/Hindi/Punjabi language data

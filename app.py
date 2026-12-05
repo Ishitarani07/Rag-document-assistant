@@ -13,7 +13,7 @@ from rag_assistant import (
     create_chunks,
     detect_language,
     detect_document_language,
-    extract_pdf_pages,
+    extract_pdf_pages_with_ocr,
     generate_answer,
     generate_speech,
     retrieve_chunks,
@@ -59,12 +59,15 @@ UI_TEXT = {
         "translate_toggle": "Translate document",
         "voice": "Voice input",
         "transcribe": "Transcribe and ask",
-        "upload_hint": "Upload a text-based PDF to get started. Scanned PDFs need OCR before they can be searched.",
+        "upload_hint": "Upload a PDF to get started. Scanned pages are automatically processed with OCR.",
         "current": "Currently searching",
         "question": "Ask a question about this document",
         "api_warning": "Add a Gemini API key in the sidebar to use AI features.",
         "searching": "Searching the document and generating an answer...",
         "reading": "Reading and indexing your PDF...",
+        "ocr_progress": "OCR: processing PDF page {page} ({current}/{total})...",
+        "ocr_complete": "OCR processed {count} PDF page(s).",
+        "ocr_quality": "OCR may be unreliable on PDF page(s) {pages}. Review the original pages; OCR can be inaccurate, especially for handwriting.",
         "sources": "Sources",
         "translate_heading": "Document translation",
         "translation_scope": "Pages to translate",
@@ -105,12 +108,15 @@ UI_TEXT = {
         "translate_toggle": "दस्तावेज़ का अनुवाद करें",
         "voice": "आवाज़ से सवाल",
         "transcribe": "आवाज़ लिखें और पूछें",
-        "upload_hint": "शुरू करने के लिए टेक्स्ट वाला PDF अपलोड करें। स्कैन किए PDF को खोजने से पहले OCR चाहिए।",
+        "upload_hint": "शुरू करने के लिए PDF अपलोड करें। स्कैन किए पेज अपने-आप OCR से प्रोसेस होंगे।",
         "current": "अभी खोजा जा रहा है",
         "question": "इस दस्तावेज़ के बारे में सवाल पूछें",
         "api_warning": "AI सुविधाओं के लिए साइडबार में Gemini API key जोड़ें।",
         "searching": "दस्तावेज़ खोजकर जवाब बनाया जा रहा है...",
         "reading": "PDF पढ़कर इंडेक्स बनाया जा रहा है...",
+        "ocr_progress": "OCR: PDF पेज {page} प्रोसेस हो रहा है ({current}/{total})...",
+        "ocr_complete": "OCR से {count} PDF पेज प्रोसेस किए गए।",
+        "ocr_quality": "PDF पेज {pages} पर OCR भरोसेमंद नहीं हो सकता। मूल पेज जाँचें; हस्तलिखित पाठ में OCR गलतियाँ हो सकती हैं।",
         "sources": "स्रोत",
         "translate_heading": "दस्तावेज़ का अनुवाद",
         "translation_scope": "अनुवाद के पेज",
@@ -151,12 +157,15 @@ UI_TEXT = {
         "translate_toggle": "ਦਸਤਾਵੇਜ਼ ਦਾ ਅਨੁਵਾਦ ਕਰੋ",
         "voice": "ਆਵਾਜ਼ ਰਾਹੀਂ ਸਵਾਲ",
         "transcribe": "ਆਵਾਜ਼ ਲਿਖੋ ਅਤੇ ਪੁੱਛੋ",
-        "upload_hint": "ਸ਼ੁਰੂ ਕਰਨ ਲਈ ਟੈਕਸਟ ਵਾਲਾ PDF ਅੱਪਲੋਡ ਕਰੋ। ਸਕੈਨ ਕੀਤੇ PDF ਨੂੰ ਲੱਭਣ ਲਈ ਪਹਿਲਾਂ OCR ਚਾਹੀਦਾ ਹੈ।",
+        "upload_hint": "ਸ਼ੁਰੂ ਕਰਨ ਲਈ PDF ਅੱਪਲੋਡ ਕਰੋ। ਸਕੈਨ ਕੀਤੇ ਪੰਨੇ ਆਪਣੇ-ਆਪ OCR ਨਾਲ ਪ੍ਰੋਸੈਸ ਹੋਣਗੇ।",
         "current": "ਹੁਣ ਖੋਜਿਆ ਜਾ ਰਿਹਾ ਹੈ",
         "question": "ਇਸ ਦਸਤਾਵੇਜ਼ ਬਾਰੇ ਸਵਾਲ ਪੁੱਛੋ",
         "api_warning": "AI ਵਿਸ਼ੇਸ਼ਤਾਵਾਂ ਲਈ ਸਾਈਡਬਾਰ ਵਿੱਚ Gemini API key ਜੋੜੋ।",
         "searching": "ਦਸਤਾਵੇਜ਼ ਵਿੱਚੋਂ ਜਾਣਕਾਰੀ ਲੱਭੀ ਜਾ ਰਹੀ ਹੈ...",
         "reading": "PDF ਪੜ੍ਹ ਕੇ ਇੰਡੈਕਸ ਬਣਾਇਆ ਜਾ ਰਿਹਾ ਹੈ...",
+        "ocr_progress": "OCR: PDF ਪੰਨਾ {page} ਪ੍ਰੋਸੈਸ ਹੋ ਰਿਹਾ ਹੈ ({current}/{total})...",
+        "ocr_complete": "OCR ਨਾਲ {count} PDF ਪੰਨੇ ਪ੍ਰੋਸੈਸ ਕੀਤੇ ਗਏ।",
+        "ocr_quality": "PDF ਪੰਨਾ {pages} ਉੱਤੇ OCR ਭਰੋਸੇਯੋਗ ਨਹੀਂ ਹੋ ਸਕਦਾ। ਅਸਲ ਪੰਨੇ ਜਾਂਚੋ; ਹੱਥ-ਲਿਖਤ ਪਾਠ ਵਿੱਚ OCR ਗਲਤੀਆਂ ਹੋ ਸਕਦੀਆਂ ਹਨ।",
         "sources": "ਸਰੋਤ",
         "translate_heading": "ਦਸਤਾਵੇਜ਼ ਦਾ ਅਨੁਵਾਦ",
         "translation_scope": "ਅਨੁਵਾਦ ਲਈ ਪੰਨੇ",
@@ -198,12 +207,15 @@ UI_TEXT["Hinglish"] = {
     "translate_toggle": "Document translate karein",
     "voice": "Voice input",
     "transcribe": "Transcribe karke poochhein",
-    "upload_hint": "Shuru karne ke liye text wala PDF upload karein. Scanned PDFs ko search karne se pehle OCR chahiye.",
+    "upload_hint": "Shuru karne ke liye PDF upload karein. Scanned pages automatically OCR se process honge.",
     "current": "Abhi search ho raha hai",
     "question": "Is document ke baare mein sawaal poochhein",
     "api_warning": "AI features use karne ke liye sidebar mein Gemini API key add karein.",
     "searching": "Document search karke jawab banaya ja raha hai...",
     "reading": "PDF read karke index banaya ja raha hai...",
+    "ocr_progress": "OCR: PDF page {page} process ho raha hai ({current}/{total})...",
+    "ocr_complete": "OCR se {count} PDF page(s) process hue.",
+    "ocr_quality": "PDF page(s) {pages} par OCR galat ho sakta hai. Original pages check karein; handwriting mein OCR ki accuracy kam ho sakti hai.",
     "sources": "Sources",
     "translate_heading": "Document translation",
     "translation_scope": "Kaunse pages translate karne hain",
@@ -303,6 +315,8 @@ def initialize_session() -> None:
         "document_language": None,
         "embedding_model": EMBEDDING_MODEL,
         "pages": [],
+        "ocr_page_numbers": [],
+        "low_quality_page_numbers": [],
         "chunks": [],
         "index": None,
         "messages": [],
@@ -318,7 +332,7 @@ def initialize_session() -> None:
             st.session_state[key] = value
 
 
-def index_upload(uploaded_file: Any, reading_label: str) -> None:
+def index_upload(uploaded_file: Any, labels: dict[str, str]) -> None:
     file_bytes = uploaded_file.getvalue()
     file_hash = hashlib.sha256(file_bytes).hexdigest()
     if file_hash == st.session_state.document_hash:
@@ -335,6 +349,8 @@ def index_upload(uploaded_file: Any, reading_label: str) -> None:
     st.session_state.document_language = None
     st.session_state.embedding_model = EMBEDDING_MODEL
     st.session_state.pages = []
+    st.session_state.ocr_page_numbers = []
+    st.session_state.low_quality_page_numbers = []
     st.session_state.chunks = []
     st.session_state.index = None
     st.session_state.messages = []
@@ -344,23 +360,47 @@ def index_upload(uploaded_file: Any, reading_label: str) -> None:
     st.session_state.summary = None
     st.session_state.summary_language = None
     st.session_state.summary_type = None
+    progress_bar = st.progress(0, text=labels["reading"])
+    processing_status = st.status(labels["reading"], expanded=True)
+
+    def update_ocr_progress(current: int, total: int, page_number: int) -> None:
+        progress_bar.progress(
+            current / total,
+            text=labels["ocr_progress"].format(
+                page=page_number,
+                current=current,
+                total=total,
+            ),
+        )
+
     try:
-        with st.spinner(reading_label):
-            pages = extract_pdf_pages(file_bytes)
-            chunks = create_chunks(pages, uploaded_file.name)
-            document_language = detect_document_language(pages)
-            embedding_model = embedding_model_for_document(document_language)
-            embedder = load_embedding_model(embedding_model)
-            index = build_faiss_index(chunks, embedder)
+        extraction = extract_pdf_pages_with_ocr(
+            file_bytes,
+            progress_callback=update_ocr_progress,
+        )
+        pages = extraction.pages
+        chunks = create_chunks(pages, uploaded_file.name)
+        document_language = detect_document_language(pages)
+        embedding_model = embedding_model_for_document(document_language)
+        embedder = load_embedding_model(embedding_model)
+        index = build_faiss_index(chunks, embedder)
     except (ValueError, RuntimeError) as error:
+        progress_bar.empty()
+        processing_status.update(label=labels["reading"], state="error")
         st.error(str(error))
         return
 
+    progress_bar.empty()
+    processing_status.update(label=labels["reading"], state="complete")
     st.session_state.document_hash = file_hash
     st.session_state.document_name = uploaded_file.name
     st.session_state.document_language = document_language
     st.session_state.embedding_model = embedding_model
     st.session_state.pages = pages
+    st.session_state.ocr_page_numbers = list(extraction.ocr_page_numbers)
+    st.session_state.low_quality_page_numbers = list(
+        extraction.low_quality_page_numbers
+    )
     st.session_state.chunks = chunks
     st.session_state.index = index
     st.success(f"Indexed {len(pages)} pages into {len(chunks)} searchable chunks.")
@@ -441,9 +481,25 @@ def main() -> None:
         st.info(labels["upload_hint"])
         return
 
-    index_upload(uploaded_file, labels["reading"])
+    index_upload(uploaded_file, labels)
     if st.session_state.index is None:
         return
+
+    if st.session_state.ocr_page_numbers:
+        st.info(
+            labels["ocr_complete"].format(
+                count=len(st.session_state.ocr_page_numbers)
+            )
+        )
+    if st.session_state.low_quality_page_numbers:
+        st.warning(
+            labels["ocr_quality"].format(
+                pages=", ".join(
+                    str(page_number)
+                    for page_number in st.session_state.low_quality_page_numbers
+                )
+            )
+        )
 
     st.caption(f"{labels['current']}: **{st.session_state.document_name}**")
 
